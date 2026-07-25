@@ -1,0 +1,210 @@
+// Prisma Schema for PinjamJamin Platform (Gadai HP & Sepeda Motor)
+// Database: PostgreSQL
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  CLIENT
+  APPRAISER
+  ADMIN
+}
+
+enum KycStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum CollateralType {
+  HP
+  MOTOR
+}
+
+enum CollateralStatus {
+  PENDING
+  UNDER_REVIEW
+  APPROVED
+  IN_STORE_INSPECTION
+  REJECTED
+  IN_STORAGE
+  RELEASED
+  AUCTIONED
+}
+
+enum LoanStatus {
+  PENDING
+  APPROVED
+  ACTIVE
+  PAID
+  EXTENDED
+  DEFAULTED
+  AUCTION_READY
+}
+
+enum PaymentType {
+  INTEREST_EXTENSION
+  FULL_PAYMENT
+  PARTIAL_PAYMENT
+}
+
+enum PaymentMethod {
+  CASH
+  MANUAL_TRANSFER
+}
+
+model User {
+  id            String      @id @default(uuid())
+  name          String
+  email         String      @unique
+  phone         String      @unique
+  passwordHash  String      @map("password_hash")
+  role          Role        @default(CLIENT)
+  kycStatus     KycStatus   @default(UNVERIFIED) @map("kyc_status")
+  
+  // KYC Fields
+  nik           String?     @unique
+  ktpUrl        String?     @map("ktp_url")
+  selfieUrl     String?     @map("selfie_url")
+  address       String?
+
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  // Relations
+  collaterals           Collateral[]     @relation("UserCollaterals")
+  appraisedCollaterals Collateral[]     @relation("AppraiserCollaterals")
+  loans                 Loan[]           @relation("UserLoans")
+  disbursedLoans        Loan[]           @relation("DisbursedAdminLoans")
+  manualPayments        ManualPayment[]  @relation("AdminPayments")
+  auditLogs             AuditLog[]
+
+  @@map("users")
+}
+
+model Collateral {
+  id              String            @id @default(uuid())
+  userId          String            @map("user_id")
+  type            CollateralType
+  
+  // Dynamic structured JSON for item details:
+  // For HP: { brand, model, ramStorage, conditionGrade, boxEquipments: [], imei }
+  // For MOTOR: { brand, model, year, licensePlate, taxStatus, bpkbStatus, stnkStatus, engineNumber, frameNumber }
+  details         Json
+  
+  // Photos array (min 4 angles + accessories)
+  photoUrls       String[]          @map("photo_urls")
+
+  // Appraiser Valuation
+  marketValue     Decimal?          @db.Decimal(15, 2) @map("market_value")
+  maxLoanAmount   Decimal?          @db.Decimal(15, 2) @map("max_loan_amount")
+  ltvPercentage   Float?            @map("ltv_percentage") // Loan To Value %
+  appraiserId     String?           @map("appraiser_id")
+  appraisalNotes  String?           @map("appraisal_notes")
+  
+  status          CollateralStatus  @default(PENDING)
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  // Relations
+  user            User              @relation("UserCollaterals", fields: [userId], references: [id], onDelete: Cascade)
+  appraiser       User?             @relation("AppraiserCollaterals", fields: [appraiserId], references: [id])
+  loans           Loan[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("collaterals")
+}
+
+model Loan {
+  id                    String            @id @default(uuid())
+  loanNumber            String            @unique @map("loan_number") // e.g. LOAN-20260724-XXXX
+  userId                String            @map("user_id")
+  collateralId          String            @map("collateral_id")
+
+  // Financial details
+  requestedAmount       Decimal           @db.Decimal(15, 2) @map("requested_amount")
+  principalAmount       Decimal           @db.Decimal(15, 2) @map("principal_amount")
+  interestRate          Float             @map("interest_rate") // e.g., 5.0 means 5% per tenor
+  tenureDays            Int               @map("tenure_days") // e.g. 15, 30
+  storageFee            Decimal           @default(0) @db.Decimal(15, 2) @map("storage_fee")
+
+  // Execution & Dates
+  startDate             DateTime?         @map("start_date")
+  dueDate               DateTime?         @map("due_date")
+  closedAt              DateTime?         @map("closed_at")
+  
+  status                LoanStatus        @default(PENDING)
+
+  // Disbursement info (Cash / Manual Transfer at Outlet)
+  disbursedByAdminId    String?           @map("disbursed_by_admin_id")
+  disbursementProofUrl  String?           @map("disbursement_proof_url")
+  disbursementNotes     String?           @map("disbursement_notes")
+
+  createdAt             DateTime          @default(now()) @map("created_at")
+  updatedAt             DateTime          @updatedAt @map("updated_at")
+
+  // Relations
+  user                  User              @relation("UserLoans", fields: [userId], references: [id], onDelete: Cascade)
+  collateral            Collateral        @relation(fields: [collateralId], references: [id])
+  disbursedByAdmin      User?             @relation("DisbursedAdminLoans", fields: [disbursedByAdminId], references: [id])
+  manualPayments        ManualPayment[]
+
+  @@index([userId])
+  @@index([collateralId])
+  @@index([status])
+  @@map("loans")
+}
+
+model ManualPayment {
+  id              String        @id @default(uuid())
+  receiptNumber   String        @unique @map("receipt_number") // e.g. RCP-20260724-XXXX
+  loanId          String        @map("loan_id")
+  adminId         String        @map("admin_id") // Kasir / Admin yang menginput
+
+  amountPaid      Decimal       @db.Decimal(15, 2) @map("amount_paid")
+  principalPaid   Decimal       @default(0) @db.Decimal(15, 2) @map("principal_paid")
+  interestPaid    Decimal       @default(0) @db.Decimal(15, 2) @map("interest_paid")
+  penaltyPaid     Decimal       @default(0) @db.Decimal(15, 2) @map("penalty_paid")
+
+  paymentType     PaymentType   @map("payment_type")
+  paymentMethod   PaymentMethod @map("payment_method")
+  
+  referenceNumber String?       @map("reference_number") // No. Ref Transfer atau kwitansi fisik
+  proofUrl        String?       @map("proof_url") // Foto slip transfer / tanda terima
+  notes           String?
+  newDueDate      DateTime?     @map("new_due_date") // Jika perpanjang tenor
+
+  createdAt       DateTime      @default(now()) @map("created_at")
+
+  // Relations
+  loan            Loan          @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  admin           User          @relation("AdminPayments", fields: [adminId], references: [id])
+
+  @@index([loanId])
+  @@index([adminId])
+  @@map("manual_payments")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  action      String   // e.g. APPRAISE_APPROVED, DISBURSEMENT_COMPLETED, PAYMENT_RECORDED
+  targetType  String   @map("target_type") // Collateral, Loan, ManualPayment
+  targetId    String   @map("target_id")
+  details     Json?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
+}
