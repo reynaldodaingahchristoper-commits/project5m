@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+
+export const dynamic = 'force-dynamic';
 import { prisma } from '../../../lib/prisma';
 import { manualPaymentSchema } from '../../../lib/validations/pawn';
 import { enforceAdminOnly } from '../../../lib/rbac';
